@@ -12,7 +12,7 @@ using VRCast.Tracking;
 
 namespace VRCast.UI
 {
-    /// <summary>Creates a Humanoid animation clip by sampling a video with the selected full-body pose model, and previews it on the loaded avatar.</summary>
+    /// <summary>Creates a Humanoid animation clip by sampling a video with the canonical human skeleton, and previews it on the loaded avatar.</summary>
     public sealed class AnimationGenerationSection : IDisposable
     {
         private readonly AvatarSession _session;
@@ -49,11 +49,11 @@ namespace VRCast.UI
             GuiControls.BeginCard(Loc.T("Generate an animation from video", ".anim生成", "동영상에서 애니메이션 생성",
                 "从视频生成动画", "從影片產生動畫"));
             GuiControls.Hint(Loc.T(
-                "Sample a video with the selected full-body model and export the detected pose as a Humanoid .anim clip.",
-                "選んでいる全身モデルで動画を解析し、検出した全身ポーズをHumanoid用.animとして出力します。",
-                "선택한 전신 모델로 영상을 분석해 전신 포즈를 Humanoid .anim으로 내보냅니다.",
-                "使用所选全身模型分析视频，并将检测到的全身姿势导出为 Humanoid .anim。",
-                "使用所選全身模型分析影片，並將偵測到的全身姿勢匯出為 Humanoid .anim。"));
+                "Sample a video with the canonical full-body pipeline and export the detected pose as a Humanoid .anim clip.",
+                "共通の人体骨格で動画を解析し、検出した全身ポーズをHumanoid用.animとして出力します。",
+                "전신 자세 추정로 영상을 분석해 전신 포즈를 Humanoid .anim으로 내보냅니다.",
+                "使用全身姿势模型分析视频，并将检测到的全身姿势导出为 Humanoid .anim。",
+                "使用全身姿勢模型分析影片，並將偵測到的全身姿勢匯出為 Humanoid .anim。"));
 
             LoadedAvatar avatar = _session != null ? _session.Current : null;
             bool ready = avatar != null && avatar.IsHumanoid;
@@ -240,6 +240,18 @@ namespace VRCast.UI
             BuildClip(_temporaryJsonl, false);
         }
 
+        private static IEnumerable<FbtFrame> ReadFrames(string path)
+        {
+            int lineNumber=0;
+            foreach (var line in File.ReadLines(path, Encoding.UTF8))
+            {
+                ++lineNumber; if (string.IsNullOrWhiteSpace(line)) continue;
+                if (!FbtPacket.TryParseFrame(line,out FbtFrame frame))
+                    throw new InvalidDataException($"Invalid v5 pose data at line {lineNumber}.");
+                yield return frame;
+            }
+        }
+
         private void BuildClip(string source, bool replay)
         {
             try
@@ -248,17 +260,10 @@ namespace VRCast.UI
                     throw new IOException("Choose a different output path.");
                 if (replay && new FileInfo(source).Length > 64L * 1024 * 1024)
                     throw new IOException("Replay limit: 64 MiB per clip. Split the capture before importing it.");
-                var frames = new List<FbtFrame>();
-                using (var reader = new StreamReader(source, Encoding.UTF8))
-                {
-                    string line;
-                    while ((line = reader.ReadLine()) != null)
-                        if (FbtPacket.TryParseFrame(line, out FbtFrame frame)) frames.Add(frame);
-                }
                 LoadedAvatar avatar = _session != null ? _session.Current : null;
                 if (avatar == null || avatar != _targetAvatar || !avatar.IsHumanoid)
                     throw new InvalidOperationException("The target avatar changed during video analysis. Start again with the intended Humanoid avatar loaded.");
-                FbtAnimationClipExporter.Export(_outputPath, _targetAvatar.Animator, frames, _settings.experimentalFbtUserHeight,
+                FbtAnimationClipExporter.Export(_outputPath, _targetAvatar.Animator, ReadFrames(source),
                     _settings.experimentalFbtStandWhenFeetHidden, _settings.BodyMirror);
                 _status = Loc.T("Saved ", "保存しました: ", "저장됨: ", "已保存：", "已儲存：") + _outputPath;
                 _progress = "100%";

@@ -59,22 +59,19 @@ namespace VRCast.Editor.Build
                 Debug.Log($"[VRCast][Build] Copied {folder} to {to}");
             }
 
-            CopyGemXSidecar(streamingAssets);
+            CopyFullBodySidecar(streamingAssets);
         }
 
         /// <summary>
         /// 実験的 FBT のスクリプトだけを StreamingAssets へ置く。重みと仮想環境はコピーしない。
         /// </summary>
-        private static void CopyGemXSidecar(string streamingAssets)
+        private static void CopyFullBodySidecar(string streamingAssets)
         {
-            string from = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "Tools", "GemXSidecar"));
-            if (!Directory.Exists(from))
-            {
-                Debug.LogWarning("[VRCast][Build] GemXSidecar scripts were not found");
-                return;
-            }
+            string from = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "Tools", "FullBodySidecar"));
+            if (!File.Exists(Path.Combine(from, "vrcast_fbt.py")))
+                throw new BuildFailedException("FullBodySidecar entry point was not found: " + from);
 
-            string to = Path.Combine(streamingAssets, "GemXSidecar");
+            string to = Path.Combine(streamingAssets, "FullBodySidecar");
             if (Directory.Exists(to))
             {
                 Directory.Delete(to, true);
@@ -86,13 +83,17 @@ namespace VRCast.Editor.Build
                 string name = Path.GetFileName(file);
                 // スクリプトと依存の一覧だけ。取得した重みや __pycache__ は含めない
                 if (name.EndsWith(".py", StringComparison.OrdinalIgnoreCase)
-                    || name.Equals("requirements.txt", StringComparison.OrdinalIgnoreCase))
+                    || name.Equals("requirements.txt", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("MODEL-LICENSE.txt", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("LICENSE", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("NOTICE", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("THIRD_PARTY", StringComparison.OrdinalIgnoreCase))
                 {
                     File.Copy(file, Path.Combine(to, name), true);
                 }
             }
 
-            Debug.Log($"[VRCast][Build] Copied GemXSidecar scripts to {to}");
+            Debug.Log($"[VRCast][Build] Copied FullBodySidecar scripts to {to}");
         }
 
         private static void CopyDirectory(string from, string to)

@@ -171,11 +171,9 @@ namespace VRCast.Animations
             var fullBody = GetComponent<FullBodyTrackingDriver>();
             if (fullBody != null) fullBody.Suspended = suspended;
 
-            var experimental = GetComponent<MediaPipeFbtRetargeter>();
+            var experimental = GetComponent<CanonicalAvatarDriver>();
             if (experimental != null) experimental.Suspended = suspended;
 
-            var fbt = GetComponent<FbtDriver>();
-            if (fbt != null) fbt.Suspended = suspended;
         }
     }
 }

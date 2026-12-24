@@ -1,224 +1,84 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using UnityEngine;
 
 namespace VRCast.Tracking
 {
-    /// <summary>
-    /// モデル取得の 1 行。ItemFraction は 0 から 1。割合が無いときは -1。
-    /// </summary>
     public readonly struct FbtInstallProgress
     {
         public int Index { get; }
         public int Count { get; }
         public float ItemFraction { get; }
         public string Label { get; }
-
-        public FbtInstallProgress(int index, int count, float itemFraction, string label)
-        {
-            Index = index;
-            Count = count;
-            ItemFraction = itemFraction;
-            Label = label ?? string.Empty;
-        }
+        public FbtInstallProgress(int index, int count, float fraction, string label)
+        { Index = index; Count = count; ItemFraction = fraction; Label = label; }
     }
 
-    /// <summary>
-    /// Sidecar の STATUS 行と姿勢 JSON を読む。座標変換はここを通った結果だけを使う。
-    /// </summary>
     public static class FbtPacket
     {
-        private static readonly Regex StepLine = new Regex(
-            @"^(?<index>\d+)\s*/\s*(?<count>\d+)(?:\s+(?<label>.*))?$",
-            RegexOptions.CultureInvariant);
-        private static readonly Regex PercentMark = new Regex(
-            @"(?<!\d)(?<percent>\d{1,3})\s*%",
-            RegexOptions.CultureInvariant);
-        private static readonly Regex LegacyIndex = new Regex(
-            "\"index\"\\s*:\\s*(?<index>\\d+)",
-            RegexOptions.CultureInvariant);
-        private static readonly Regex LegacyCount = new Regex(
-            "\"count\"\\s*:\\s*(?<count>\\d+)",
-            RegexOptions.CultureInvariant);
-        private static readonly Regex LegacyName = new Regex(
-            "\"name\"\\s*:\\s*\"(?<name>[^\"]*)\"",
-            RegexOptions.CultureInvariant);
-        public const int ProtocolVersion = 1;
+        public const int ProtocolVersion = 5;
+        private static readonly Regex Step = new Regex(@"^(\d+)\s*/\s*(\d+)(?:\s+(.*))?$");
+        private static readonly Regex Percent = new Regex(@"(?<!\d)(\d{1,3})\s*%");
 
-        /// <summary>
-        /// STATUS: の後ろの JSON を読む。版が違えば false。
-        /// </summary>
-        public static bool TryParseStatus(string line, out FbtStatusMessage status)
-        {
-            status = null;
-            if (string.IsNullOrEmpty(line))
-            {
-                return false;
-            }
-
-            const string prefix = "STATUS:";
-            int start = line.StartsWith(prefix, StringComparison.Ordinal) ? prefix.Length : 0;
-            status = JsonUtility.FromJson<FbtStatusMessage>(line.Substring(start).Trim());
-            return status != null && status.version == ProtocolVersion;
-        }
-
-        /// <summary>
-        /// 取得の進捗行。新しい「1/19  名前  35%」と、古い JSON の両方を読む。
-        /// </summary>
         public static bool TryParseInstallProgress(string text, out FbtInstallProgress progress)
         {
             progress = default;
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return false;
-            }
-
-            text = text.Trim();
-            if (text.StartsWith("{", StringComparison.Ordinal))
-            {
-                Match index = LegacyIndex.Match(text);
-                Match count = LegacyCount.Match(text);
-                if (!index.Success || !count.Success)
-                {
-                    return false;
-                }
-
-                Match name = LegacyName.Match(text);
-                progress = new FbtInstallProgress(
-                    int.Parse(index.Groups["index"].Value, CultureInfo.InvariantCulture),
-                    int.Parse(count.Groups["count"].Value, CultureInfo.InvariantCulture),
-                    -1f,
-                    name.Success ? name.Groups["name"].Value : string.Empty);
-                return true;
-            }
-
-            Match step = StepLine.Match(text);
-            if (!step.Success)
-            {
-                return false;
-            }
-
-            int stepCount = int.Parse(step.Groups["count"].Value, CultureInfo.InvariantCulture);
-            if (stepCount <= 0)
-            {
-                return false;
-            }
-
-            string label = step.Groups["label"].Success ? step.Groups["label"].Value.Trim() : string.Empty;
-            float fraction = -1f;
-            Match percent = PercentMark.Match(label);
-            if (percent.Success
-                && int.TryParse(percent.Groups["percent"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pct)
-                && pct <= 100)
-            {
-                fraction = pct / 100f;
-            }
-
-            progress = new FbtInstallProgress(
-                int.Parse(step.Groups["index"].Value, CultureInfo.InvariantCulture),
-                stepCount,
-                fraction,
-                label);
+            var step = Step.Match((text ?? "").Trim());
+            if (!step.Success || !int.TryParse(step.Groups[1].Value, out int index)
+                || !int.TryParse(step.Groups[2].Value, out int count) || count < 1 || index > count) return false;
+            string label = step.Groups[3].Value;
+            var pct = Percent.Match(label);
+            float fraction = pct.Success && int.TryParse(pct.Groups[1].Value, out int p) && p <= 100 ? p / 100f : -1f;
+            progress = new FbtInstallProgress(index, count, fraction, label);
             return true;
         }
 
-        /// <summary>役割名と画素座標を持つ全身ランドマーク方式か。</summary>
-        public static bool IsLandmarkModel(string model)
+        public static bool TryParseStatus(string line, out FbtStatusMessage status)
         {
-            return model == "mediapipe_blazepose" || model == "rtmw3d";
+            status = null;
+            if (string.IsNullOrEmpty(line) || !line.StartsWith("STATUS:", StringComparison.Ordinal)) return false;
+            try { status = JsonUtility.FromJson<FbtStatusMessage>(line.Substring(7).Trim()); }
+            catch (ArgumentException) { return false; }
+            return status != null && status.version == ProtocolVersion;
         }
 
-        /// <summary>
-        /// 姿勢の JSON を Unity 座標のフレームにする。関節が無くても、版が合えば true。
-        /// </summary>
         public static bool TryParseFrame(string json, out FbtFrame frame)
         {
             frame = null;
-            if (string.IsNullOrEmpty(json))
-            {
-                return false;
-            }
-
-            FbtFrameMessage message = JsonUtility.FromJson<FbtFrameMessage>(json);
-            if (message == null || message.version != ProtocolVersion)
-            {
-                return false;
-            }
-
-            var joints = new FbtJoint[message.joints != null ? message.joints.Length : 0];
-            bool mediaPipe = IsLandmarkModel(message.model);
-            bool solved = mediaPipe && message.pose_solver == "temporal_v1";
-            for (int index = 0; index < joints.Length; index++)
-            {
-                joints[index] = Convert(message.joints[index], mediaPipe, solved);
-            }
-
-            long timestamp = 0;
-            if (!string.IsNullOrEmpty(message.timestamp_ns))
-            {
-                long.TryParse(message.timestamp_ns, NumberStyles.Integer, CultureInfo.InvariantCulture, out timestamp);
-            }
-
-            frame = new FbtFrame
-            {
-                Model = message.model ?? string.Empty,
-                FrameId = message.frame_id,
-                InputWidth = message.input_width,
-                InputHeight = message.input_height,
-                TimestampNs = timestamp,
-                InferenceMilliseconds = message.inference_time_ms,
-                SkeletonOk = message.skeleton_ok,
-                HumanPoseSolved = solved,
-                LeftFootContact = solved && message.left_foot_contact,
-                RightFootContact = solved && message.right_foot_contact,
-                Joints = joints,
-            };
+            if (string.IsNullOrWhiteSpace(json)) return false;
+            FbtFrameMessage m;
+            try { m = JsonUtility.FromJson<FbtFrameMessage>(json); }
+            catch (ArgumentException) { return false; }
+            if (m == null || m.version != ProtocolVersion || m.frame_id < 0 || !Finite(m.floor_y)
+                || !long.TryParse(m.timestamp_ns, NumberStyles.None, CultureInfo.InvariantCulture, out long stamp)
+                || stamp < 0 || (m.joints != null && m.joints.Length > 128)) return false;
+            var joints = new List<FbtJoint>(m.joints?.Length ?? 0);
+            var roles = new HashSet<string>(StringComparer.Ordinal);
+            if (m.skeleton_ok && m.joints != null)
+                foreach (var j in m.joints)
+                {
+                    if (j == null || string.IsNullOrEmpty(j.role) || !Valid(j.position, 3) || !Valid(j.rotation, 4)
+                        || !Finite(j.confidence) || (j.tracking_state != "observed" && j.tracking_state != "inferred")) continue;
+                    var r = new Quaternion(j.rotation[0], j.rotation[1], j.rotation[2], j.rotation[3]);
+                    float length = r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w;
+                    if (length < .25f || length > 4f || !roles.Add(j.role)) continue;
+                    joints.Add(new FbtJoint { Role = j.role, Position = new Vector3(j.position[0], j.position[1], j.position[2]),
+                        Rotation = Quaternion.Normalize(r), Confidence = Mathf.Clamp01(j.confidence),
+                        Inferred = j.tracking_state == "inferred" });
+                }
+            frame = new FbtFrame { FrameId = m.frame_id, TrackId = m.track_id, TimestampNs = stamp,
+                SkeletonOk = m.skeleton_ok && m.track_id >= 0 && m.person_height > 0f && m.person_height <= 3f && roles.Contains("hips"), FloorY = m.floor_y, PersonHeight = m.person_height,
+                LeftFootContact = m.left_foot_contact, RightFootContact = m.right_foot_contact, Joints = joints.ToArray() };
             return true;
         }
 
-        private static FbtJoint Convert(FbtJointMessage message, bool mediaPipe, bool solved)
+        private static bool Finite(float x) => !float.IsInfinity(x) && !float.IsNaN(x);
+        private static bool Valid(float[] values, int count)
         {
-            if (message == null) return default;
-            // 配列が欠けていれば、その関節は位置も回転も使わない
-            bool hasPosition = HasFinite(message.position, 3);
-            bool hasPixel = HasFinite(message.pixel, 2);
-            Vector3 sourcePosition = hasPosition
-                ? new Vector3(message.position[0], message.position[1], message.position[2])
-                : Vector3.zero;
-            Vector3 position = hasPosition
-                ? mediaPipe ? FbtAxes.ToUnityMediaPipePosition(sourcePosition) : FbtAxes.ToUnityPosition(sourcePosition)
-                : Vector3.zero;
-            Quaternion rotation = HasFinite(message.rotation, 4)
-                ? FbtAxes.ToUnityRotation(new Quaternion(
-                    message.rotation[0], message.rotation[1], message.rotation[2], message.rotation[3]))
-                : Quaternion.identity;
-            Vector2 pixel = hasPixel
-                ? new Vector2(message.pixel[0], message.pixel[1])
-                : Vector2.zero;
-            bool inferred = solved && message.tracking_state == "inferred";
-            bool tracked = (message.tracking_state == "tracked" || inferred) && message.confidence >= 0.25f
-                && !float.IsInfinity(message.confidence) && !string.IsNullOrEmpty(message.role)
-                && (!mediaPipe || hasPosition);
-            return new FbtJoint
-            {
-                Role = message.role ?? string.Empty,
-                Position = position,
-                Pixel = pixel,
-                PixelMissing = !hasPixel,
-                Rotation = rotation,
-                Confidence = message.confidence,
-                Tracked = tracked,
-                Inferred = inferred,
-                PoseFallback = solved && message.pose_fallback,
-            };
-        }
-
-        private static bool HasFinite(float[] values, int count)
-        {
-            if (values == null || values.Length < count) return false;
-            for (int i = 0; i < count; i++)
-                if (float.IsNaN(values[i]) || float.IsInfinity(values[i])) return false;
+            if (values == null || values.Length != count) return false;
+            for (int i = 0; i < count; ++i) if (!Finite(values[i])) return false;
             return true;
         }
     }

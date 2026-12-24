@@ -45,7 +45,7 @@ namespace VRCast.UI
         private string _fbtOscPortInput = "9000";
 
         // 実験的 FBT のカメラ一覧を、空のとき 1 回だけ取りに行く
-        private bool _fbtCamerasRequested;
+        private bool _fbtCamerasRequested, _fbtLicenseReviewed;
 
         // ファイアウォール許可の実行中と結果（null = 未表示、空文字 = 成功、それ以外 = 失敗理由）
         private Task<string> _firewallPending;
@@ -1592,40 +1592,6 @@ namespace VRCast.UI
         /// <summary>
         /// 初期化中の英語ログを、画面上では読みやすい日本語にする。
         /// </summary>
-        private static string DescribeFbtProgress(string message)
-        {
-            if (message.StartsWith("MediaPipe: initializing BlazePose GHUM Heavy", StringComparison.Ordinal))
-            {
-                return Loc.T("Loading BlazePose GHUM Heavy", "BlazePose GHUM Heavy を読み込んでいます",
-                    "BlazePose GHUM Heavy 불러오는 중", "正在加载 BlazePose GHUM Heavy", "正在載入 BlazePose GHUM Heavy")
-                    + message.Substring("MediaPipe: initializing BlazePose GHUM Heavy".Length);
-            }
-
-            if (message.StartsWith("First frame:", StringComparison.Ordinal))
-            {
-                return Loc.T("Preparing first frame", "初回フレームを処理しています",
-                    "첫 프레임 처리 중", "正在处理第一帧", "正在處理第一幀")
-                    + message.Substring("First frame:".Length);
-            }
-
-            if (message.StartsWith("RTMW3D-X: initializing on ", StringComparison.Ordinal))
-            {
-                return Loc.T("Loading RTMW3D-X", "RTMW3D-X を読み込んでいます",
-                    "RTMW3D-X 불러오는 중", "正在加载 RTMW3D-X", "正在載入 RTMW3D-X")
-                    + message.Substring("RTMW3D-X: initializing on ".Length);
-            }
-
-            switch (message)
-            {
-                case "Python: importing MediaPipe Tasks":
-                    return Loc.T("Importing MediaPipe", "MediaPipe を読み込んでいます", "MediaPipe 불러오는 중", "正在加载 MediaPipe", "正在載入 MediaPipe");
-                case "Python: importing ONNX Runtime":
-                    return Loc.T("Importing ONNX Runtime", "ONNX Runtime を読み込んでいます", "ONNX Runtime 불러오는 중", "正在加载 ONNX Runtime", "正在載入 ONNX Runtime");
-                default:
-                    return message;
-            }
-        }
-
         /// <summary>
         /// モデル取得の項目と割合。割合がまだ無いあいだは、動く帯だけ出す。
         /// </summary>
@@ -1716,11 +1682,8 @@ namespace VRCast.UI
             }
 
             GuiControls.Hint(Loc.T(
-                "Install Python 3.14 (3.12 or 3.13 also works). Python 3.15 cannot be used.",
-                "Python 3.14 を入れてください（3.12 か 3.13 でも可）。3.15 は使えません。",
-                "Python 3.14를 설치하세요 (3.12나 3.13도 가능). 3.15는 사용할 수 없습니다.",
-                "请安装 Python 3.14（3.12 或 3.13 也可以）。不能使用 3.15。",
-                "請安裝 Python 3.14（3.12 或 3.13 也可以）。不能使用 3.15。"));
+                "Use 64-bit Python 3.10–3.14 (3.12 recommended).", "64-bit Python 3.10～3.14 を利用してください（3.12 推奨）。",
+                "64비트 Python 3.10–3.14(3.12 권장)를 사용하세요.", "使用 64 位 Python 3.10–3.14（推荐 3.12）。", "使用 64 位元 Python 3.10–3.14（建議 3.12）。"));
             GuiControls.Hint(Loc.T(
                 "Use the official 64-bit Windows installer. Then press Download models.",
                 "公式の Windows 版（64-bit）です。入れたら「モデルを取得」を押してください。",
@@ -1728,10 +1691,10 @@ namespace VRCast.UI
                 "请用官方的 64 位 Windows 安装包。安装后按下载模型。",
                 "請用官方的 64 位元 Windows 安裝檔。安裝後按下載模型。"));
             if (GUILayout.Button(
-                Loc.T("Get Python 3.14", "Python 3.14 を入手", "Python 3.14 받기", "获取 Python 3.14", "取得 Python 3.14"),
+                Loc.T("Get Python", "Python を入手", "Python 받기", "获取 Python", "取得 Python"),
                 GUILayout.MinWidth(0f), GUILayout.ExpandWidth(true)))
             {
-                Application.OpenURL("https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe");
+                Application.OpenURL("https://www.python.org/downloads/windows/");
             }
         }
 
@@ -1752,17 +1715,11 @@ namespace VRCast.UI
         private void DrawExperimentalFbt()
         {
             GuiControls.Hint(Loc.T(
-                "Off by default. One webcam moves the body and fingers. RTMW3D-X is the main model; MediaPipe stays available as an experimental option. Models are downloaded separately. This cannot run together with a method on the Tracking tab.",
-                "既定は OFF。Web カメラ 1 台で体と指を動かします。本命は RTMW3D-X で、MediaPipe は実験用に残せます。モデルはアプリに含めず、この PC へ別途取得します。トラッキングタブの方式とは同時に動きません。",
-                "기본은 꺼짐. 웹캠 1대로 몸과 손가락을 움직입니다. 기본 모델은 RTMW3D-X이고 MediaPipe는 실험용입니다. 모델은 앱에 넣지 않고 따로 받습니다. 트래킹 탭의 방식과는 동시에 움직이지 않습니다.",
-                "默认关闭。一台网络摄像头驱动身体和手指。主模型是 RTMW3D-X，MediaPipe 作为实验选项保留。模型不随应用附带，需另行下载。不能与追踪标签页的方式同时使用。",
-                "預設關閉。一台網路攝影機驅動身體和手指。主模型是 RTMW3D-X，MediaPipe 作為實驗選項保留。模型不隨應用附帶，需另行下載。不能與追蹤分頁的方式同時使用。"));
-            GuiControls.Hint(Loc.T(
-                "Keep your whole body in the camera view.",
-                "カメラに全身が映るようにしてください",
-                "카메라에 전신이 나오게 해 주세요.",
-                "请让全身出现在摄像头画面中。",
-                "請讓全身出現在攝影機畫面中。"));
+                "One webcam drives a fixed-length human skeleton. Start with your torso visible. No avatar is needed to inspect the camera or skeleton.",
+                "Web カメラ1台で人体の骨格を推定します。まず胴体を映してください。アバターがなくても映像と推定骨格を確認できます。",
+                "웹캠으로 인체 골격을 추정합니다. 몸통을 보여 주세요. 아바타 없이도 입력과 골격을 확인할 수 있습니다.",
+                "一台摄像头估计人体骨架。请先让躯干入镜。没有虚拟形象也能查看画面与骨架。",
+                "一台攝影機估計人體骨架。請先讓軀幹入鏡。沒有虛擬形象也能查看畫面與骨架。"));
             bool fullBody = _settings.experimentalFbtEnabled;
             bool nextFullBody = GUILayout.Toggle(
                 fullBody,
@@ -1784,10 +1741,21 @@ namespace VRCast.UI
             }
             DrawFbtPythonNotice();
             DrawFbtLicenses();
-            DrawFbtBackend();
+            _settings.fbtDebugView = GUILayout.Toggle(_settings.fbtDebugView, Loc.T(
+                "Open camera and pose diagnostics beside the avatar", "アバターと並べてカメラ・人体推定の診断窓を表示",
+                "카메라·자세 진단 창 열기", "在虚拟形象旁打开摄像头及姿态诊断", "在虛擬形象旁開啟攝影機及姿態診斷"));
+            _settings.fbtAvatarBones = GUILayout.Toggle(_settings.fbtAvatarBones, Loc.T(
+                "Overlay the final avatar bones", "最終アバターに実際のボーンを重ねる", "아바타 본 표시",
+                "叠加显示虚拟形象骨骼", "疊加顯示虛擬形象骨骼"));
+            _settings.fbtHumanView = GUILayout.Toggle(_settings.fbtHumanView, Loc.T(
+                "Show the human skeleton instead of the avatar", "アバターの代わりに推定人体を表示", "아바타 대신 인체 골격 보기",
+                "用人体骨架替代虚拟形象显示", "以人體骨架取代虛擬形象顯示"));
             // 取得は押してほしい操作なので、更新ボタンと同じ茶色にする。
             // 取得中に無効化すると色が薄くなるため、色は残して連打だけ無視する
-            bool canDownload = _fbt != null;
+            _fbtLicenseReviewed = GUILayout.Toggle(_fbtLicenseReviewed, Loc.T(
+                "I have reviewed the model licenses", "3モデルの利用条件を確認しました", "모델 라이선스를 확인했습니다",
+                "我已阅读模型许可", "我已閱讀模型授權"));
+            bool canDownload = _fbt != null && _fbtLicenseReviewed;
             UiTheme theme = UiTheme.Current;
             GUI.enabled = canDownload;
             if (GUILayout.Button(
@@ -1816,12 +1784,13 @@ namespace VRCast.UI
                 if (!string.IsNullOrWhiteSpace(status.message))
                 {
                     GuiControls.Hint(Loc.T("Progress", "処理中", "처리 중", "处理中", "處理中")
-                        + ": " + DescribeFbtProgress(status.message));
+                        + ": " + status.message);
                 }
 
-                GuiControls.Hint($"device {status.device}  model {status.model}  motion {status.motion}");
-                GuiControls.Hint($"input {status.input_fps:0.0} fps  infer {status.infer_fps:0.0} fps  {status.infer_ms:0} ms");
-                GuiControls.Hint($"body {status.body}  L {status.left_hand}  R {status.right_hand}");
+                GuiControls.Hint($"{status.device}  {status.model}   {status.track_state}: {status.track_reason}");
+                GuiControls.Hint($"camera {status.input_fps:0.0} fps  detector {status.detect_fps:0.0} fps  pose {status.infer_fps:0.0} fps");
+                GuiControls.Hint($"detect {status.detect_ms:0.0} / pose {status.pose_ms:0.0} / hands {status.hands_ms:0.0} / FK {status.solve_ms:0.0} ms");
+                GuiControls.Hint($"observations {status.observed_count}   reliability {status.reliability:0.00}");
             }
 
             DrawFbtComputeMode();
@@ -1855,13 +1824,10 @@ namespace VRCast.UI
 
             if (GUILayout.Button(Loc.T("Calibrate", "キャリブレーション", "보정", "校准", "校正")))
             {
-                if (_fbt != null && _fbt.CaptureCalibration())
-                {
-                    AppBootstrap.Save();
-                }
+                _fbt?.CaptureCalibration();
             }
 
-            GuiControls.Hint(_settings.experimentalFbtCalibrated
+            GuiControls.Hint(_fbt.HasCalibration
                 ? Loc.T("Calibrated", "キャリブレーション済み", "보정됨", "已校准", "已校正")
                 : Loc.T("Not calibrated", "未キャリブレーション", "보정 안 됨", "未校准", "未校正"));
             _settings.experimentalFbtStandWhenFeetHidden = GUILayout.Toggle(
@@ -1869,11 +1835,11 @@ namespace VRCast.UI
                 Loc.T("Stand the legs when the feet are hidden", "足が見えないときは足を直立させる",
                     "발이 보이지 않으면 다리를 곧게 세우기", "脚不可见时让腿保持直立", "腳不可見時讓腿保持直立"));
             GuiControls.Hint(Loc.T(
-                "The avatar and generated .anim use Mirror and Swap body left / right from Tracking. The estimated skeleton and OSC keep the camera's sides.",
-                "アバターと生成する .anim の左右は、トラッキングタブの「ミラー」「身体の左右を入れ替える」で切り替えます。推定した人体骨格と OSC の左右は変わりません。",
-                "아바타와 생성된 .anim의 좌우는 트래킹 탭의 미러 및 몸 좌우 바꾸기 설정을 따릅니다. 추정 골격과 OSC의 좌우는 바뀌지 않습니다.",
-                "虚拟形象和生成的 .anim 使用跟踪页中的镜像和身体左右互换设置。估计的人体骨架和 OSC 的左右不变。",
-                "虛擬形象和產生的 .anim 使用追蹤頁中的鏡像和身體左右互換設定。估計的人體骨架和 OSC 的左右不變。"));
+                "Mirror and Swap body sides apply to the avatar, clip and OSC. The diagnostic skeleton always shows the unmirrored actor.",
+                "アバター・クリップ・OSC には身体の鏡像・左右入れ替え設定を適用します。診断用骨格は常に推定した本人の向きです。",
+                "아바타·클립·OSC에 좌우 설정이 적용됩니다. 진단 골격은 원래 방향입니다.",
+                "虚拟形象、动画和 OSC 应用镜像与左右设置。诊断骨架始终显示原始朝向。",
+                "虛擬形象、動畫與 OSC 套用鏡像與左右設定。診斷骨架始終顯示原始朝向。"));
             _settings.experimentalFbtOscEnabled = GUILayout.Toggle(
                 _settings.experimentalFbtOscEnabled,
                 Loc.T("Send 8 trackers to VRChat (OSC)", "VRChat へ 8 点を送る（OSC）",
@@ -1894,62 +1860,18 @@ namespace VRCast.UI
                 AppSettings.MinTrackingPort, AppSettings.MaxTrackingPort);
         }
 
-        private void DrawFbtBackend()
-        {
-            bool mediaPipe = _settings.experimentalFbtMediaPipe;
-            GuiControls.Hint(Loc.T("Pose model", "姿勢モデル", "자세 모델", "姿势模型", "姿勢模型"));
-            GUILayout.BeginHorizontal();
-            bool rtmwSelected = GUILayout.Toggle(
-                !mediaPipe,
-                Loc.T("RTMW3D-X", "RTMW3D-X", "RTMW3D-X", "RTMW3D-X", "RTMW3D-X"),
-                GUI.skin.button,
-                GUILayout.ExpandWidth(true));
-            bool mediaPipeSelected = GUILayout.Toggle(
-                mediaPipe,
-                Loc.T("MediaPipe (experimental)", "MediaPipe（実験）", "MediaPipe (실험)", "MediaPipe（实验）", "MediaPipe（實驗）"),
-                GUI.skin.button,
-                GUILayout.ExpandWidth(true));
-            GUILayout.EndHorizontal();
-            if (rtmwSelected && mediaPipe)
-            {
-                _settings.experimentalFbtMediaPipe = false;
-                AppBootstrap.Save();
-            }
-            else if (mediaPipeSelected && !mediaPipe)
-            {
-                _settings.experimentalFbtMediaPipe = true;
-                AppBootstrap.Save();
-            }
-
-            // ライセンス上の注意は、モデル選択のすぐ下へ小さく出す
-            if (!_settings.experimentalFbtMediaPipe)
-            {
-                GuiControls.Hint(Loc.T(
-                    "RTMW3D-X may be removed in the future because of license issues.",
-                    "RTMW3D-Xはライセンスの問題から将来的に削除される可能性があります",
-                    "RTMW3D-X는 라이선스 문제로 나중에 삭제될 수 있습니다.",
-                    "RTMW3D-X 可能因许可问题在将来被删除。",
-                    "RTMW3D-X 可能因授權問題在將來被刪除。"));
-            }
-        }
-
         private void DrawFbtLicenses()
         {
             GuiControls.Hint(Loc.T(
-                "RTMW3D-X is Apache-2.0 from OpenMMLab. Training data such as COCO-WholeBody can have separate terms, including non-commercial notices. Open a name to read the source.",
-                "RTMW3D-X のコードと公開重みは OpenMMLab の Apache-2.0 です。学習データ（COCO-WholeBody など）には別の条件があり、非商用と書かれているものがあります。名前を押すと原文が開きます。",
-                "RTMW3D-X 코드와 공개 가중치는 OpenMMLab의 Apache-2.0입니다. 학습 데이터(COCO-WholeBody 등)에는 별도 조건이 있고 비상업으로 적힌 것도 있습니다. 이름을 누르면 원문이 열립니다.",
-                "RTMW3D-X 的代码和公开权重来自 OpenMMLab 的 Apache-2.0。训练数据（如 COCO-WholeBody）可能另有条款，并写明非商业使用。点击名称可打开原文。",
-                "RTMW3D-X 的程式與公開權重來自 OpenMMLab 的 Apache-2.0。訓練資料（如 COCO-WholeBody）可能另有條款，並寫明非商業使用。點名稱可開啟原文。"));
+                "Download installs OpenCV and the three OpenCV Zoo ONNX models on this PC: person, pose and hand. Read the model notices before downloading (Apache-2.0).",
+                "「モデルを取得」で OpenCV と OpenCV Zoo の人物検出・姿勢・手の3モデルをこの PC に導入します。取得前に各モデルの利用条件（Apache-2.0）を確認してください。",
+                "받기 전에 OpenCV Zoo 모델(사람·자세·손)의 라이선스(Apache-2.0)를 확인하세요.",
+                "下载将在本机安装 OpenCV 和三个 OpenCV Zoo 模型。请先阅读各模型的 Apache-2.0 许可。",
+                "下載將在本機安裝 OpenCV 與三個 OpenCV Zoo 模型。請先閱讀各模型的 Apache-2.0 授權。"));
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("RTMW3D / MMPose", GuiControls.Shrinkable))
-                Application.OpenURL("https://github.com/open-mmlab/mmpose/blob/main/LICENSE");
-            if (GUILayout.Button("COCO-WholeBody", GuiControls.Shrinkable))
-                Application.OpenURL("https://github.com/jin-s13/COCO-WholeBody");
-            if (GUILayout.Button("ONNX Runtime", GuiControls.Shrinkable))
-                Application.OpenURL("https://github.com/microsoft/onnxruntime/blob/main/LICENSE");
-            if (GUILayout.Button("MediaPipe", GuiControls.Shrinkable))
-                Application.OpenURL("https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE");
+            foreach (string name in new[] { "person_detection_mediapipe", "pose_estimation_mediapipe", "handpose_estimation_mediapipe" })
+                if (GUILayout.Button(name.Split('_')[0], GuiControls.Shrinkable))
+                    Application.OpenURL("https://github.com/opencv/opencv_zoo/tree/main/models/" + name);
             GUILayout.EndHorizontal();
         }
 
@@ -1957,15 +1879,6 @@ namespace VRCast.UI
         {
             bool useGpu = _settings.experimentalFbtUseGpu;
             GuiControls.Hint(Loc.T("Inference device", "推論デバイス", "추론 장치", "推理设备", "推論裝置"));
-            if (!_settings.experimentalFbtMediaPipe)
-            {
-                GuiControls.Hint(Loc.T(
-                    "RTMW3D-X can run on CPU, but it is slower. Use GPU when you can.",
-                    "RTMW3D-X は CPU でも動きますが遅くなります。使えるときは GPU を選んでください。",
-                    "RTMW3D-X는 CPU에서도 동작하지만 더 느립니다. 가능하면 GPU를 선택하세요.",
-                    "RTMW3D-X 可以在 CPU 上运行，但会更慢。能用 GPU 时请选择 GPU。",
-                    "RTMW3D-X 可以在 CPU 上執行，但會更慢。能用 GPU 時請選擇 GPU。"));
-            }
             GUILayout.BeginHorizontal();
             bool cpuSelected = GUILayout.Toggle(
                 !useGpu,

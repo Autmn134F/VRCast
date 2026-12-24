@@ -522,8 +522,9 @@ namespace VRCast.Core
         // 全身トラッキング（1 台の Web カメラ。既定 OFF。重みはこの PC へ初回だけ取得する）
         public bool experimentalFbtEnabled;
         public bool experimentalFbtUseGpu = true;
-        // true のとき実験用 MediaPipe。既定は本命の RTMW3D-X
-        public bool experimentalFbtMediaPipe;
+        public bool fbtDebugView;
+        public bool fbtAvatarBones;
+        public bool fbtHumanView;
         public int experimentalFbtWidth = 1920;
         public int experimentalFbtHeight = 1080;
         public int experimentalFbtFps = 30;
@@ -538,12 +539,6 @@ namespace VRCast.Core
         public string experimentalFbtPython = string.Empty;
         public string experimentalFbtOscHost = "127.0.0.1";
         public int experimentalFbtOscPort = 9000;
-        public bool experimentalFbtCalibrated;
-        public float experimentalFbtYaw;
-        public float experimentalFbtScale = 1f;
-        public Vector3 experimentalFbtNeutralHip;
-        public Vector2 experimentalFbtNeutralHipPixel;
-        public float experimentalFbtCalibrationBodyPixels;
 
         // カメラの傾き補正（専用キャリブで保存するクォータニオン。identity = 未補正。頭・腕・生データに同じものを掛ける）
         public float trackingTiltCorrectionX;
@@ -1678,17 +1673,6 @@ namespace VRCast.Core
             if (experimentalFbtCameraIndex < -1 || experimentalFbtCameraIndex > 255)
             {
                 experimentalFbtCameraIndex = -1;
-            }
-
-            experimentalFbtYaw = float.IsNaN(experimentalFbtYaw) ? 0f : Mathf.Repeat(experimentalFbtYaw + 180f, 360f) - 180f;
-            experimentalFbtScale = float.IsNaN(experimentalFbtScale) || experimentalFbtScale <= 0f
-                ? 1f
-                : Mathf.Clamp(experimentalFbtScale, 0.25f, 4f);
-            if (float.IsNaN(experimentalFbtNeutralHip.x) || float.IsNaN(experimentalFbtNeutralHip.y)
-                || float.IsNaN(experimentalFbtNeutralHip.z))
-            {
-                experimentalFbtNeutralHip = Vector3.zero;
-                experimentalFbtCalibrated = false;
             }
 
             // 傾き補正は不正値を identity へ

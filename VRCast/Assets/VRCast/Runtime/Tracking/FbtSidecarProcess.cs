@@ -27,7 +27,14 @@ namespace VRCast.Tracking
 
         private readonly object _lock = new object();
         private readonly FbtPoseBuffer _poses = new FbtPoseBuffer();
-        private readonly FbtLandmarkSmoother _smoother = new FbtLandmarkSmoother();
+        private int _originTrack = -1;
+        private HumanOrigin _origin;
+        private bool _ready;
+        private float _nextReadyCheck, _lastPoseAt;
+        public int OriginRevision { get; private set; }
+        public bool HasCalibration => _originTrack >= 0;
+        internal HumanOrigin Origin(FbtFrame frame) => _originTrack >= 0 && _originTrack == frame.TrackId
+            ? _origin : HumanOrigin.Default(frame.PersonHeight, frame.FloorY);
         private AppSettings _settings;
         private NativeProcess _process;
         private string _mode = string.Empty;
@@ -49,7 +56,15 @@ namespace VRCast.Tracking
         public bool IsInstalling { get; private set; }
         public string InstallProgress { get; private set; } = string.Empty;
         public string PythonPath => PythonExecutable();
-        public bool ModelFilesReady => ModelsReady();
+        public bool ModelFilesReady
+        {
+            get
+            {
+                if (Time.unscaledTime >= _nextReadyCheck)
+                { _ready = ModelsReady(); _nextReadyCheck = Time.unscaledTime + 1f; }
+                return _ready;
+            }
+        }
 
         public void Initialize(AppSettings settings)
         {
@@ -77,17 +92,11 @@ namespace VRCast.Tracking
                 return false;
             }
 
-            string[] required =
-            {
-                "models/pose_landmarker_heavy.task",
-                "models/hand_landmarker.task",
+            string[] required = {
+                "models/person_detection_mediapipe_2023mar.onnx",
+                "models/pose_estimation_mediapipe_2023mar.onnx",
+                "models/handpose_estimation_mediapipe_2023feb.onnx"
             };
-            bool rtmw = File.Exists(Path.Combine(root, "models", "rtmw3d-x.onnx"))
-                || File.Exists(Path.Combine(root, "models", "rtmw3d-x-fp16w.onnx"));
-            if (!rtmw)
-            {
-                return false;
-            }
             foreach (string relative in required)
             {
                 string path = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
@@ -121,76 +130,10 @@ namespace VRCast.Tracking
                 return false;
             }
 
-            bool hasHip = false;
-            bool hasHead = false;
-            bool hasLeftFoot = false;
-            bool hasRightFoot = false;
-            Vector3 hip = Vector3.zero;
-            Vector3 head = Vector3.zero;
-            Vector2 hipPixel = Vector2.zero;
-            float headPixelY = 0f;
-            float leftFootPixelY = 0f;
-            float rightFootPixelY = 0f;
-            foreach (FbtJoint joint in frame.Joints)
-            {
-                if (!joint.Tracked || (frame.HumanPoseSolved && (joint.Inferred || joint.PixelMissing)))
-                {
-                    continue;
-                }
-
-                if (joint.Role == "hips")
-                {
-                    hip = joint.Position;
-                    hipPixel = joint.Pixel;
-                    hasHip = true;
-                }
-                else if (joint.Role == "head")
-                {
-                    head = joint.Position;
-                    hasHead = true;
-                    headPixelY = joint.Pixel.y;
-                }
-                else if (joint.Role == "left_foot" || joint.Role == "left_toes")
-                {
-                    leftFootPixelY = joint.Pixel.y;
-                    hasLeftFoot = true;
-                }
-                else if (joint.Role == "right_foot" || joint.Role == "right_toes")
-                {
-                    rightFootPixelY = joint.Pixel.y;
-                    hasRightFoot = true;
-                }
-            }
-
-            if (!hasHip)
-            {
-                return false;
-            }
-
-            _settings.experimentalFbtNeutralHip = hip;
-            _settings.experimentalFbtNeutralHipPixel = hipPixel;
-            _settings.experimentalFbtYaw = 0f;
-            float footPixelY = hasLeftFoot && hasRightFoot
-                ? (leftFootPixelY + rightFootPixelY) * 0.5f
-                : hasLeftFoot ? leftFootPixelY : rightFootPixelY;
-            float body = hasHead && (hasLeftFoot || hasRightFoot)
-                ? Mathf.Abs(footPixelY - headPixelY)
-                : 0f;
-            if (body <= 8f)
-            {
-                // 足が無くても、頭と腰が取れていれば身長合わせ用の画像高さを残す
-                body = MediaPipeFbtLocomotion.EstimateBodyPixelHeight(
-                    hasHead, new Vector2(0f, headPixelY), hasHip, hipPixel,
-                    hasLeftFoot, new Vector2(0f, leftFootPixelY), hasRightFoot, new Vector2(0f, rightFootPixelY),
-                    frame.InputHeight);
-            }
-
-            _settings.experimentalFbtCalibrationBodyPixels = body;
-            float spatialBody = hasHead ? Mathf.Abs(head.y - hip.y) : 0f;
-            _settings.experimentalFbtScale = spatialBody > 0.2f
-                ? _settings.experimentalFbtUserHeight / (spatialBody * 1.15f)
-                : 1f;
-            _settings.experimentalFbtCalibrated = true;
+            if (Time.unscaledTime - _lastPoseAt > 1f || !HumanOrigin.TryCalibrate(frame,out var origin)) return false;
+            _origin = origin;
+            _originTrack = frame.TrackId;
+            ++OriginRevision;
             RequestHeadAlignment();
             return true;
         }
@@ -253,7 +196,7 @@ namespace VRCast.Tracking
                 + "\" --export-jsonl \"" + jsonlPath.Replace("\"", string.Empty)
                 + "\" --sample-fps " + Mathf.Clamp(sampleFps, 1, 60)
                 + " --delegate " + (useGpu ? "gpu" : "cpu")
-                + " --backend " + BackendArgument()
+                + PoseArguments()
                 + " --parent-pid " + _parentPid
                 + " --model-dir \"" + ModelDirectory() + "\"";
             return NativeProcess.Start(python, arguments, Path.GetDirectoryName(script), Encoding.UTF8, onLine);
@@ -317,7 +260,8 @@ namespace VRCast.Tracking
             if (_process == null && Time.unscaledTime >= _nextStart
                 && Time.unscaledTime >= TrackerProcess.CameraReleasedAt + TrackerProcess.CameraReleaseDelay)
             {
-                StartPython(CameraArguments(), key);
+                if (ModelFilesReady) StartPython(CameraArguments(), key);
+                else { Status = "model_not_ready"; _nextStart = Time.unscaledTime + 1f; }
             }
         }
 
@@ -344,6 +288,7 @@ namespace VRCast.Tracking
             string args = (launcher ? "-3 " : string.Empty) + "\"" + script + "\" " + arguments;
             try
             {
+                if (mode != "install") StartNetwork();
                 _process = NativeProcess.Start(python, args, Path.GetDirectoryName(script), Encoding.UTF8, OnLine);
                 _mode = mode;
                 Status = mode == "install" ? "Installing" : "Starting";
@@ -352,14 +297,12 @@ namespace VRCast.Tracking
                     InstallProgress = string.Empty;
                 }
                 VRCastLog.Info(LogCategory, $"Started {python} {args}");
-                if (mode != "install")
-                {
-                    StartNetwork();
-                }
+
             }
             catch (Exception error)
             {
-                Status = "python_missing";
+                StopNetwork();
+                Status = "start_failed";
                 IsInstalling = false;
                 _nextStart = Time.unscaledTime + RestartInterval;
                 VRCastLog.Warning(LogCategory, error.Message);
@@ -370,14 +313,15 @@ namespace VRCast.Tracking
         {
             StopNetwork();
             _poses.Clear();
-            _smoother.Reset();
             _lastOscFrame = -1;
             lock (_lock)
             {
                 _pendingPose = null;
             }
+            var client = new UdpClient(new IPEndPoint(IPAddress.Loopback, PosePort));
+            _poseClient = client;
             _network = true;
-            _poseThread = new Thread(ReadPose) { IsBackground = true, Name = "FbtPose" };
+            _poseThread = new Thread(() => ReadPose(client)) { IsBackground = true, Name = "FbtPose" };
             _poseThread.Start();
         }
 
@@ -442,7 +386,6 @@ namespace VRCast.Tracking
         private void StopNetwork()
         {
             _network = false;
-            _smoother.Reset();
             try
             {
                 _poseClient?.Close();
@@ -452,8 +395,10 @@ namespace VRCast.Tracking
                 // 姿勢の待受が先に閉じていても、停止は続ける
             }
 
-            _poseClient = null;
-            _poseThread = null;
+            if (_poseThread != null) _poseThread.Join(100);
+            _poseClient = null; _poseThread = null;
+            lock (_lock) { _pendingPose = null; _poses.Clear(); }
+            _lastOscFrame = -1; _originTrack = -1; ++OriginRevision; _alignHead = false;
         }
 
         private void OnLine(string line)
@@ -501,8 +446,12 @@ namespace VRCast.Tracking
             // 受け取ったうち最新の 1 件だけ解釈する。古い番号はバッファが捨てる
             if (json != null && FbtPacket.TryParseFrame(json, out FbtFrame frame))
             {
-                // 新しいパケットは人体ソルバーの姿勢をそのまま共有。旧形式だけを平滑化する。
-                _poses.Push(_smoother.Apply(frame));
+                if (_poses.Push(frame))
+                {
+                    _lastPoseAt = Time.unscaledTime;
+                    if (frame.TrackId >= 0 && _originTrack >= 0 && _originTrack != frame.TrackId)
+                    { _originTrack = -1; ++OriginRevision; }
+                }
             }
         }
 
@@ -526,10 +475,10 @@ namespace VRCast.Tracking
             }
 
             _osc.Ensure(_settings.experimentalFbtOscHost, _settings.experimentalFbtOscPort);
-            _osc.SendBody(frame, _settings);
+            _osc.SendBody(frame, Origin(frame), _settings.BodyMirror);
             if (ConsumeHeadAlignment())
             {
-                _osc.SendHeadAlignment(frame);
+                _osc.SendHeadAlignment(frame, Origin(frame), _settings.BodyMirror);
             }
         }
 
@@ -587,14 +536,11 @@ namespace VRCast.Tracking
             }
         }
 
-        private void ReadPose()
+        private void ReadPose(UdpClient client)
         {
-            UdpClient client = null;
             try
             {
-                client = new UdpClient(new IPEndPoint(IPAddress.Loopback, PosePort));
-                _poseClient = client;
-                while (_network)
+                while (_network && client == _poseClient)
                 {
                     if (client.Available == 0)
                     {
@@ -612,7 +558,7 @@ namespace VRCast.Tracking
                     string json = Encoding.UTF8.GetString(packet);
                     lock (_lock)
                     {
-                        _pendingPose = json;
+                        if (client == _poseClient && _network) _pendingPose = json;
                     }
                 }
             }
@@ -644,7 +590,7 @@ namespace VRCast.Tracking
             return _settings.experimentalFbtCameraIndex + ":" + _settings.experimentalFbtWidth + "x"
                 + _settings.experimentalFbtHeight + "@" + _settings.experimentalFbtFps
                 + "|" + (_settings.experimentalFbtUseGpu ? "gpu" : "cpu")
-                + "|" + BackendArgument()
+                + "|" + PoseArguments()
                 + "|" + TestVideoPath()
                 + "|" + TestVideoStartSeconds()
                 + "|" + TestVideoFreezeEnabled();
@@ -661,7 +607,7 @@ namespace VRCast.Tracking
                 + " --height " + _settings.experimentalFbtHeight
                 + " --fps " + _settings.experimentalFbtFps
                 + " --delegate " + (_settings.experimentalFbtUseGpu ? "gpu" : "cpu")
-                + " --backend " + BackendArgument()
+                + PoseArguments()
                 + TestVideoArguments()
                 + " --pose-port " + PosePort
                 + " --parent-pid " + _parentPid
@@ -702,9 +648,10 @@ namespace VRCast.Tracking
             return value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
         }
 
-        private string BackendArgument()
+        private string PoseArguments()
         {
-            return _settings != null && _settings.experimentalFbtMediaPipe ? "mediapipe" : "rtmw";
+            return " --height-m " + _settings.experimentalFbtUserHeight.ToString("R", CultureInfo.InvariantCulture)
+                + (_settings.fbtDebugView ? " --debug-view" : string.Empty);
         }
 
         private string InstallArguments()
@@ -724,18 +671,13 @@ namespace VRCast.Tracking
             {
                 foreach (int minor in new[] { 12, 13, 11, 14, 10 })
                 {
-                    string preferred = Path.Combine(root, "gem-x-" + minor, "Scripts", "python.exe");
+                    string preferred = Path.Combine(root, "full-body-" + minor, "Scripts", "python.exe");
                     if (IsSupportedVenv(preferred))
                     {
                         return preferred;
                     }
                 }
 
-                string legacy = Path.Combine(root, "gem-x", "Scripts", "python.exe");
-                if (IsSupportedVenv(legacy))
-                {
-                    return legacy;
-                }
             }
 
             foreach (string installed in InstalledPythonExecutables())
@@ -804,17 +746,17 @@ namespace VRCast.Tracking
 
         public static string ModelDirectory()
         {
-            // ビルドしたアプリでは exe の隣。VRCast_Data/models/MediaPipe
+            // ビルドしたアプリでは exe の隣。VRCast_Data/models/FullBody
             if (!Application.isEditor)
             {
-                return Path.Combine(Application.dataPath, "models", "MediaPipe");
+                return Path.Combine(Application.dataPath, "models", "FullBody");
             }
 
-            return Path.Combine(ModelDirectoryParent(), "models", "MediaPipe");
+            return Path.Combine(ModelDirectoryParent(), "models", "FullBody");
         }
 
         /// <summary>
-        /// pyvenv.cfg が MediaPipe wheel のある Python 3.10〜3.14 なら true。
+        /// pyvenv.cfg が OpenCV wheel のある Python 3.10〜3.14 なら true。
         /// </summary>
         private static bool IsSupportedVenv(string pythonExe)
         {
@@ -864,10 +806,10 @@ namespace VRCast.Tracking
         {
             if (Application.isEditor)
             {
-                return Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "Tools", "GemXSidecar", "vrcast_fbt.py"));
+                return Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "Tools", "FullBodySidecar", "vrcast_fbt.py"));
             }
 
-            return Path.Combine(Application.streamingAssetsPath, "GemXSidecar", "vrcast_fbt.py");
+            return Path.Combine(Application.streamingAssetsPath, "FullBodySidecar", "vrcast_fbt.py");
         }
     }
 }

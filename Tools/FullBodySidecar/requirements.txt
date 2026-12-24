@@ -1,0 +1,4 @@
+# Isolated full-body runtime. Published OpenCV wheels use the CPU; OpenCL is optional.
+numpy>=1.26,<3
+opencv-python>=4.10,<5
+pygrabber>=0.2,<1; platform_system == "Windows"

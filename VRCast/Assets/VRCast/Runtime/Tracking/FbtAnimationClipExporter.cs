@@ -7,276 +7,170 @@ using UnityEngine;
 
 namespace VRCast.Tracking
 {
-    /// <summary>Writes sampled full-body landmark poses as a Unity-importable text AnimationClip.</summary>
+    /// <summary>Offline and live bind exactly the same canonical rotation to the same avatar.
+    /// The offline solver already used future observations; do not smooth the output again.</summary>
     public static class FbtAnimationClipExporter
     {
-        public static void Export(string path, Animator animator, IReadOnlyList<FbtFrame> frames, float userHeight,
-            bool standWhenFeetHidden = true) => Export(path, animator, frames, userHeight, standWhenFeetHidden, false);
-
-        public static void Export(string path, Animator animator, IReadOnlyList<FbtFrame> frames, float userHeight,
+        public static void Export(string path, Animator animator, IEnumerable<FbtFrame> frames,
             bool standWhenFeetHidden, bool bodyMirror)
         {
-            if (animator == null || !animator.isHuman || frames == null || frames.Count == 0)
-                throw new InvalidOperationException("A Humanoid avatar and pose frames are required.");
-
-            Transform root = animator.transform;
-            int boneCount = (int)HumanBodyBones.LastBone;
-            var bones = new Transform[boneCount];
-            for (int i = 0; i < boneCount; i++)
-                bones[i] = animator.GetBoneTransform((HumanBodyBones)i);
-            ExportBound(path, root, bones, frames, userHeight, standWhenFeetHidden, bodyMirror);
+            var rig = CanonicalAvatarRig.From(animator);
+            if (rig == null) throw new InvalidOperationException("A Humanoid avatar with Hips is required.");
+            ExportBound(path, rig, frames, standWhenFeetHidden, bodyMirror);
         }
 
-        internal static void ExportBound(string path, Transform root, Transform[] bones, IReadOnlyList<FbtFrame> frames,
-            float userHeight, bool standWhenFeetHidden, bool bodyMirror)
+        internal static void ExportBound(string path, CanonicalAvatarRig rig, IEnumerable<FbtFrame> frames,
+            bool standWhenFeetHidden, bool bodyMirror)
         {
-            var rig = new FbtLandmarkRig(root, bones);
-            Vector3 restHipsLocal = bones[(int)HumanBodyBones.Hips] != null
-                ? bones[(int)HumanBodyBones.Hips].localPosition : Vector3.zero;
-
-            var smoothed = new List<FbtFrame>(frames);
-            new FbtLandmarkSmoother().ApplyInPlace(smoothed);
-
-            var keys = new List<FramePose>();
-            long firstTimestamp = -1;
-            FramePose lastValid = null, releaseStart = null;
-            float reacquiredAt = -1f;
-            bool sawPose = false;
-            for (int i = 0; i < smoothed.Count; i++)
+            if (frames == null) throw new InvalidOperationException("Empty pose stream.");
+            var keys = new List<Key>();
+            var active = new bool[rig.Bones.Length];
+            var sample = new CanonicalAvatarRig.SampledAvatar();
+            long start = -1, stamp = -1;
+            Key lastValid = null;
+            int oldTrack = -1;
+            foreach (var frame in frames)
             {
-                FbtFrame frame = smoothed[i];
-                if (frame == null || !FbtPacket.IsLandmarkModel(frame.Model)
-                    || (!frame.SkeletonOk && !frame.HumanPoseSolved))
-                { rig.Reset(); continue; }
-                long timestamp = Math.Max(0L, frame.TimestampNs);
-                if (firstTimestamp < 0) firstTimestamp = timestamp;
-                float time = (timestamp - firstTimestamp) / 1e9f;
-                FramePose pose;
+                if (frame == null || frame.TimestampNs <= stamp) continue;
+                stamp = frame.TimestampNs;
+                if (start < 0) start = stamp;
+                float t = (stamp - start) * 1e-9f;
+                if (keys.Count > 0 && t <= keys[keys.Count-1].Time) continue;
+                rig.Sample(frame, bodyMirror, standWhenFeetHidden, frame.PersonHeight,
+                    HumanOrigin.Default(frame.PersonHeight, frame.FloorY), sample, false);
+                var key = new Key { Time = t, R = (Quaternion[])sample.Local.Clone(),
+                    P = rig.RestHips + rig.LocalOffset(sample.HipsOffset) };
                 if (frame.SkeletonOk)
                 {
-                    sawPose = true;
-                    pose = BuildPose(frame, time, root, bones, rig, userHeight, restHipsLocal, standWhenFeetHidden, bodyMirror);
-                    if (releaseStart != null)
+                    foreach (int i in rig.Order) active[i] |= sample.Drive[i];
+                    // A match to a different actor is a cut, not an impossibly fast step.
+                    if (oldTrack >= 0 && oldTrack != frame.TrackId && keys.Count > 0)
                     {
-                        if (reacquiredAt < 0f) reacquiredAt = time;
-                        float w = Mathf.Clamp01((time - reacquiredAt + .025f) / .12f);
-                        pose = Mix(time, releaseStart, pose, w);
-                        if (w >= 1f) releaseStart = null;
+                        var p = keys[keys.Count-1];
+                        float before = t - Mathf.Min(.0001f, (t - p.Time)*.5f);
+                        if (before > p.Time && before < t) keys.Add(new Key { Time=before, P=p.P, R=p.R });
                     }
-                    lastValid = pose;
+                    oldTrack = frame.TrackId; lastValid = key;
                 }
-                else
+                else if (lastValid != null)
                 {
-                    // Do not interpolate from a departing actor to the next sighting across a
-                    // long empty room. These explicit loss keys also preserve the video's timeline.
-                    rig.Reset();
-                    var rest = new Quaternion[bones.Length];
-                    for (int k = 0; k < rest.Length; k++)
-                        rest[k] = bones[k] == null ? Quaternion.identity : bones[k].localRotation;
-                    pose = new FramePose(time, rest, restHipsLocal);
-                    if (lastValid != null) pose = Mix(time, lastValid, pose, Mathf.Clamp01((time - lastValid.Time) / .24f));
-                    releaseStart = pose;
-                    reacquiredAt = -1f;
+                    float release = Mathf.Clamp01((t - lastValid.Time) / .15f);
+                    foreach (int i in rig.Order) key.R[i] = Quaternion.Slerp(lastValid.R[i],key.R[i],release);
+                    key.P = Vector3.Lerp(lastValid.P,key.P,release);
                 }
                 if (keys.Count > 0)
                 {
-                    Quaternion[] previous = keys[keys.Count - 1].Rotations;
-                    for (int bone = 0; bone < pose.Rotations.Length; bone++)
+                    var previous = keys[keys.Count-1].R;
+                    foreach (int i in rig.Order)
                     {
-                        if (QuaternionDot(previous[bone], pose.Rotations[bone]) < 0f)
-                        {
-                            Quaternion q = pose.Rotations[bone];
-                            pose.Rotations[bone] = new Quaternion(-q.x, -q.y, -q.z, -q.w);
-                        }
+                        var q = key.R[i]; var p = previous[i];
+                        if (p.x*q.x + p.y*q.y + p.z*q.z + p.w*q.w < 0)
+                            key.R[i] = new Quaternion(-q.x,-q.y,-q.z,-q.w);
                     }
                 }
-                keys.Add(pose);
+                keys.Add(key);
             }
-            if (!sawPose)
-                throw new InvalidOperationException("The video did not contain a valid body pose.");
-
-            WriteClip(path, keys, root, bones);
-        }
-
-        private static FramePose Mix(float time, FramePose from, FramePose to, float weight)
-        {
-            var rotations = new Quaternion[to.Rotations.Length];
-            for (int i = 0; i < rotations.Length; i++)
-                rotations[i] = Quaternion.Slerp(from.Rotations[i], to.Rotations[i], weight);
-            return new FramePose(time, rotations, Vector3.Lerp(from.HipsPosition, to.HipsPosition, weight));
-        }
-
-        private static FramePose BuildPose(FbtFrame frame, float time, Transform root, Transform[] bones,
-            FbtLandmarkRig rig, float userHeight, Vector3 restHipsLocal, bool standWhenFeetHidden, bool bodyMirror)
-        {
-            var targetWorld = new Quaternion[bones.Length];
-            var driven = new bool[bones.Length];
-            rig.Solve(frame, bodyMirror, userHeight, standWhenFeetHidden, targetWorld, driven, out Vector3 offset, out bool hasHip);
-            for (int i = 0; i < bones.Length; i++)
-                if (driven[i]) targetWorld[i] = root.rotation * targetWorld[i];
-            var localRotations = ResolveLocalRotations(root, bones, targetWorld, driven);
-            Vector3 hipsPosition = restHipsLocal;
-            if (hasHip && bones[(int)HumanBodyBones.Hips] != null)
+            if (lastValid == null) throw new InvalidOperationException("The video did not contain a valid body pose.");
+            // Replacing an existing clip must not truncate it on an export/storage failure.
+            string temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), "." + Guid.NewGuid().ToString("N") + ".anim.tmp");
+            try
             {
-                Transform parent = bones[(int)HumanBodyBones.Hips].parent;
-                hipsPosition += parent != null ? parent.InverseTransformVector(root.TransformVector(offset)) : offset;
+                WriteClip(temp, Path.GetFileNameWithoutExtension(path), rig, keys, active);
+                if (File.Exists(path)) File.Replace(temp,path,null);
+                else File.Move(temp,path);
             }
-            return new FramePose(time, localRotations, hipsPosition);
+            finally { if (File.Exists(temp)) File.Delete(temp); }
         }
 
-        private static Quaternion[] ResolveLocalRotations(Transform root, Transform[] bones,
-            Quaternion[] targetWorld, bool[] driven)
+        private sealed class Key { public float Time; public Vector3 P; public Quaternion[] R; }
+        private static string F(float x) => x.ToString("R",CultureInfo.InvariantCulture);
+        private static string Quote(string s) => "\"" + s.Replace("\\","\\\\").Replace("\"","\\\"").Replace("\n","\\n").Replace("\r","\\r") + "\"";
+        private static string PathFor(Transform root, Transform node)
         {
-            var locals = new Quaternion[bones.Length];
-            var worlds = new Quaternion[bones.Length];
-            var hasWorld = new bool[bones.Length];
-            var order = new List<int>();
-            for (int i = 0; i < bones.Length; i++) if (bones[i] != null) order.Add(i);
-            order.Sort((a, b) => Depth(bones[a], root).CompareTo(Depth(bones[b], root)));
-            foreach (int i in order)
+            var parts = new List<string>();
+            for (; node != null && node != root; node = node.parent) parts.Add(node.name);
+            parts.Reverse(); return string.Join("/",parts);
+        }
+        private static float Get(Key k, int bone, int c)
+        {
+            if (bone < 0) return c == 0 ? k.P.x : c == 1 ? k.P.y : k.P.z;
+            var q = k.R[bone]; return c == 0 ? q.x : c == 1 ? q.y : c == 2 ? q.z : q.w;
+        }
+
+        // Native transform curves are used by Unity. Component editor curves make
+        // the very same keys editable and readable by VRCast's text clip preview.
+        private static void WriteClip(string path,string clipName, CanonicalAvatarRig rig, List<Key> keys, bool[] active)
+        {
+            using var w = new StreamWriter(path,false,new UTF8Encoding(false));
+            w.WriteLine("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!74 &7400000\nAnimationClip:");
+            w.WriteLine("  m_ObjectHideFlags: 0\n  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n  m_PrefabAsset: {fileID: 0}");
+            w.WriteLine("  m_Name: " + Quote(clipName));
+            w.WriteLine("  serializedVersion: 7\n  m_Legacy: 0\n  m_Compressed: 0\n  m_UseHighQualityCurve: 1\n  m_RotationCurves:");
+            int hip = (int)HumanBodyBones.Hips;
+            foreach (int i in rig.Order) if (active[i]) Curve(w,keys,i,-1,PathFor(rig.Root,rig.Bones[i]));
+            string hipsPath = PathFor(rig.Root,rig.Bones[hip]);
+            w.WriteLine("  m_CompressedRotationCurves: []\n  m_EulerCurves: []\n  m_PositionCurves:");
+            Curve(w,keys,-1,-1,hipsPath);
+            w.WriteLine("  m_ScaleCurves: []\n  m_FloatCurves: []\n  m_PPtrCurves: []\n  m_SampleRate: 30\n  m_WrapMode: 0");
+            w.WriteLine("  m_Bounds:\n    m_Center: {x: 0, y: 0, z: 0}\n    m_Extent: {x: 0, y: 0, z: 0}\n  m_ClipBindingConstant:\n    genericBindings:");
+            void Binding(string bindingPath,int attribute)
             {
-                Transform bone = bones[i];
-                Quaternion parentWorld = ResolveAncestorWorld(bone.parent, root, bones, worlds, hasWorld);
-                if (driven[i])
-                {
-                    worlds[i] = targetWorld[i];
-                    hasWorld[i] = true;
-                    locals[i] = Quaternion.Inverse(parentWorld) * worlds[i];
+                // Native Transform binding ids: local position 1, quaternion 2.
+                uint hash=unchecked((uint)Animator.StringToHash(bindingPath));
+                w.WriteLine("    - serializedVersion: 2\n      path: "+hash.ToString(CultureInfo.InvariantCulture)
+                    +"\n      attribute: "+attribute+"\n      script: {fileID: 0}\n      typeID: 4\n      customType: 0\n      isPPtrCurve: 0\n      isIntCurve: 0\n      isSerializeReferenceCurve: 0");
+            }
+            foreach(int i in rig.Order) if(active[i]) Binding(PathFor(rig.Root,rig.Bones[i]),2);
+            Binding(hipsPath,1);
+            w.WriteLine("    pptrCurveMapping: []");
+            w.WriteLine("  m_AnimationClipSettings:\n    serializedVersion: 2\n    m_AdditiveReferencePoseClip: {fileID: 0}\n    m_AdditiveReferencePoseTime: 0\n    m_StartTime: 0");
+            w.WriteLine("    m_StopTime: " + F(keys[keys.Count-1].Time));
+            w.WriteLine("    m_OrientationOffsetY: 0\n    m_Level: 0\n    m_CycleOffset: 0\n    m_LoopTime: 0\n    m_LoopBlend: 0\n    m_LoopBlendOrientation: 0\n    m_LoopBlendPositionY: 0\n    m_LoopBlendPositionXZ: 0\n    m_KeepOriginalOrientation: 0\n    m_KeepOriginalPositionY: 1\n    m_KeepOriginalPositionXZ: 0\n    m_HeightFromFeet: 0\n    m_Mirror: 0\n  m_EditorCurves:");
+            foreach (int i in rig.Order) if (active[i])
+                for (int c=0;c<4;c++) Curve(w,keys,i,c,PathFor(rig.Root,rig.Bones[i]));
+            for (int c=0;c<3;c++) Curve(w,keys,-1,c,hipsPath);
+            w.WriteLine("  m_EulerEditorCurves: []\n  m_HasGenericRootTransform: 0\n  m_HasMotionFloatCurves: 0\n  m_Events: []");
+        }
+        private static void Curve(TextWriter w, List<Key> keys, int bone, int component, string path)
+        {
+            bool scalar = component >= 0;
+            int dims = bone < 0 ? 3 : 4;
+            string Format(int index,int other, bool slope)
+            {
+                float Val(int c) {
+                    float v = Get(keys[index],bone,c);
+                    if (!slope || other == index) return slope ? 0f : v;
+                    return (Get(keys[other],bone,c) - v) / (keys[other].Time - keys[index].Time);
                 }
-                else
+                if (scalar) return F(Val(component));
+                return "{x: " + F(Val(0)) + ", y: " + F(Val(1)) + ", z: " + F(Val(2))
+                    + (dims==4 ? ", w: " + F(Val(3)) : "") + "}";
+            }
+            w.WriteLine(scalar ? "  - serializedVersion: 2\n    curve:" : "  - curve:");
+            w.WriteLine("      serializedVersion: 2\n      m_Curve:");
+            for (int i=0;i<keys.Count;i++)
+            {
+                // Omit interior keys only on an exactly constant plateau. Endpoints,
+                // occlusion boundaries, timestamps and every changing sample remain.
+                if (i>0 && i+1<keys.Count)
                 {
-                    Quaternion restLocal = bone.localRotation;
-                    worlds[i] = parentWorld * restLocal;
-                    hasWorld[i] = true;
-                    locals[i] = restLocal;
+                    bool constant=true;
+                    for (int c=scalar?component:0;c<(scalar?component+1:dims);c++)
+                        if (Get(keys[i-1],bone,c)!=Get(keys[i],bone,c) || Get(keys[i],bone,c)!=Get(keys[i+1],bone,c)) { constant=false; break; }
+                    if (constant) continue;
                 }
+                w.WriteLine("      - serializedVersion: 3\n        time: " + F(keys[i].Time));
+                w.WriteLine("        value: " + Format(i,i,false) + "\n        inSlope: " + Format(i,Math.Max(i-1,0),true)
+                    + "\n        outSlope: " + Format(i,Math.Min(i+1,keys.Count-1),true));
+                w.WriteLine("        tangentMode: 0\n        weightedMode: 0");
+                string weight = scalar ? "0.33333334" : (dims==3 ? "{x: 0.33333334, y: 0.33333334, z: 0.33333334}"
+                    : "{x: 0.33333334, y: 0.33333334, z: 0.33333334, w: 0.33333334}");
+                w.WriteLine("        inWeight: " + weight + "\n        outWeight: " + weight);
             }
-            return locals;
-        }
-
-        private static Quaternion ResolveAncestorWorld(Transform parent, Transform root, Transform[] bones,
-            Quaternion[] worlds, bool[] hasWorld)
-        {
-            if (parent == null) return Quaternion.identity;
-            Transform node = parent;
-            Quaternion localTail = Quaternion.identity;
-            while (node != null && node != root)
-            {
-                int index = FindBone(node, bones);
-                if (index >= 0 && hasWorld[index]) return worlds[index] * localTail;
-                localTail = node.localRotation * localTail;
-                node = node.parent;
-            }
-            return root.rotation * localTail;
-        }
-
-        private static int FindBone(Transform transform, Transform[] bones)
-        {
-            for (int i = 0; i < bones.Length; i++) if (bones[i] == transform) return i;
-            return -1;
-        }
-
-        private static int Depth(Transform transform, Transform root)
-        {
-            int depth = 0;
-            for (Transform node = transform; node != null && node != root; node = node.parent) depth++;
-            return depth;
-        }
-
-        private static void WriteClip(string path, List<FramePose> poses, Transform root, Transform[] bones)
-        {
-            var builder = new StringBuilder(poses.Count * 5000);
-            builder.AppendLine("%YAML 1.1").AppendLine("%TAG !u! tag:unity3d.com,2011:")
-                .AppendLine("--- !u!74 &7400000").AppendLine("AnimationClip:")
-                .AppendLine("  m_ObjectHideFlags: 0").AppendLine("  m_CorrespondingSourceObject: {fileID: 0}")
-                .AppendLine("  m_PrefabInstance: {fileID: 0}").AppendLine("  m_PrefabAsset: {fileID: 0}")
-                .AppendLine("  m_Name: " + YamlQuote(Path.GetFileNameWithoutExtension(path))).AppendLine("  serializedVersion: 7")
-                .AppendLine("  m_Legacy: 0").AppendLine("  m_Compressed: 0").AppendLine("  m_UseHighQualityCurve: 1")
-                .AppendLine("  m_RotationCurves: []").AppendLine("  m_CompressedRotationCurves: []")
-                .AppendLine("  m_EulerCurves: []").AppendLine("  m_PositionCurves: []").AppendLine("  m_ScaleCurves: []")
-                .AppendLine("  m_FloatCurves: []").AppendLine("  m_PPtrCurves: []").AppendLine("  m_SampleRate: 30")
-                .AppendLine("  m_WrapMode: 0").AppendLine("  m_Bounds:").AppendLine("    m_Center: {x: 0, y: 0, z: 0}")
-                .AppendLine("    m_Extent: {x: 0, y: 0, z: 0}").AppendLine("  m_ClipBindingConstant:")
-                .AppendLine("    genericBindings: []").AppendLine("    pptrCurveMapping: []").AppendLine("  m_AnimationClipSettings:")
-                .AppendLine("    serializedVersion: 2").AppendLine("    m_AdditiveReferencePoseClip: {fileID: 0}")
-                .AppendLine("    m_AdditiveReferencePoseTime: 0").AppendLine("    m_StartTime: 0")
-                .AppendLine("    m_StopTime: " + F(poses[poses.Count - 1].Time)).AppendLine("    m_OrientationOffsetY: 0")
-                .AppendLine("    m_Level: 0").AppendLine("    m_CycleOffset: 0").AppendLine("    m_LoopTime: 0")
-                .AppendLine("    m_LoopBlend: 0").AppendLine("    m_LoopBlendOrientation: 0")
-                .AppendLine("    m_LoopBlendPositionY: 0").AppendLine("    m_LoopBlendPositionXZ: 0")
-                .AppendLine("    m_KeepOriginalOrientation: 0").AppendLine("    m_KeepOriginalPositionY: 1")
-                .AppendLine("    m_KeepOriginalPositionXZ: 0").AppendLine("    m_HeightFromFeet: 0")
-                .AppendLine("    m_Mirror: 0").AppendLine("  m_EditorCurves:");
-
-            for (int boneIndex = 0; boneIndex < bones.Length; boneIndex++)
-            {
-                Transform bone = bones[boneIndex];
-                if (bone == null) continue;
-                string bindingPath = RelativePath(root, bone);
-                for (int component = 0; component < 4; component++)
-                {
-                    int captured = component;
-                    AppendCurve(builder, bindingPath, "m_LocalRotation." + "xyzw"[component], poses,
-                        pose => QuaternionComponent(pose.Rotations[boneIndex], captured));
-                }
-            }
-
-            int hipsIndex = (int)HumanBodyBones.Hips;
-            if (bones[hipsIndex] != null)
-            {
-                string hipsPath = RelativePath(root, bones[hipsIndex]);
-                for (int component = 0; component < 3; component++)
-                {
-                    int captured = component;
-                    AppendCurve(builder, hipsPath, "m_LocalPosition." + "xyz"[component], poses,
-                        pose => VectorComponent(pose.HipsPosition, captured));
-                }
-            }
-
-            builder.AppendLine("  m_EulerEditorCurves: []").AppendLine("  m_HasGenericRootTransform: 0")
-                .AppendLine("  m_Has MotionCurves: 0").AppendLine("  m_Events: []");
-            File.WriteAllText(path, builder.ToString(), new UTF8Encoding(false));
-        }
-
-        private static void AppendCurve(StringBuilder builder, string path, string attribute, List<FramePose> poses,
-            Func<FramePose, float> value)
-        {
-            builder.AppendLine("  - serializedVersion: 2").AppendLine("    curve:").AppendLine("      serializedVersion: 2")
-                .AppendLine("      m_Curve:");
-            for (int i = 0; i < poses.Count; i++)
-            {
-                float current = value(poses[i]);
-                builder.AppendLine("      - serializedVersion: 3").AppendLine("        time: " + F(poses[i].Time))
-                    .AppendLine("        value: " + F(current)).AppendLine("        inSlope: 0").AppendLine("        outSlope: 0")
-                    .AppendLine("        tangentMode: 0").AppendLine("        weightedMode: 0")
-                    .AppendLine("        inWeight: 0.33333334").AppendLine("        outWeight: 0.33333334");
-            }
-            builder.AppendLine("      m_PreInfinity: 2").AppendLine("      m_PostInfinity: 2").AppendLine("      m_RotationOrder: 4")
-                .AppendLine("    attribute: " + attribute).AppendLine("    path: " + YamlQuote(path)).AppendLine("    classID: 4")
-                .AppendLine("    script: {fileID: 0}").AppendLine("    flags: 0");
-        }
-
-        private static float QuaternionDot(Quaternion a, Quaternion b) => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-        private static float QuaternionComponent(Quaternion q, int index) => index == 0 ? q.x : index == 1 ? q.y : index == 2 ? q.z : q.w;
-        private static float VectorComponent(Vector3 v, int index) => index == 0 ? v.x : index == 1 ? v.y : v.z;
-        private static string F(float value) => value.ToString("R", CultureInfo.InvariantCulture);
-        private static string YamlQuote(string value) => "\"" + (value ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
-
-        private static string RelativePath(Transform root, Transform target)
-        {
-            var names = new List<string>();
-            for (Transform node = target; node != null && node != root; node = node.parent) names.Add(node.name);
-            names.Reverse();
-            return string.Join("/", names.ToArray());
-        }
-
-        private sealed class FramePose
-        {
-            public readonly float Time;
-            public readonly Quaternion[] Rotations;
-            public readonly Vector3 HipsPosition;
-            public FramePose(float time, Quaternion[] rotations, Vector3 hipsPosition)
-            { Time = time; Rotations = rotations; HipsPosition = hipsPosition; }
+            w.WriteLine("      m_PreInfinity: 2\n      m_PostInfinity: 2\n      m_RotationOrder: 4");
+            if (scalar) w.WriteLine("    attribute: " + (bone<0 ? "m_LocalPosition." : "m_LocalRotation.") + "xyzw"[component]);
+            w.WriteLine("    path: " + Quote(path));
+            if (scalar) w.WriteLine("    classID: 4\n    script: {fileID: 0}\n    flags: 0");
         }
     }
 }

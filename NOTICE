@@ -57,23 +57,20 @@ MediaPipe Tracker (StreamingAssets/MediaPipeTracker/)
   tracker folder by PyInstaller.
 
 Full-body tracking models (not bundled)
-  Fetched onto the user's PC only when Download models is selected.
-  Scripts live in Tools/GemXSidecar and are copied to StreamingAssets/GemXSidecar/.
-
-  - RTMW3D-X ONNX (OpenMMLab MMPose)
-    Apache License 2.0 for the published model code and weights
-    https://github.com/open-mmlab/mmpose
-    Training datasets, including COCO-WholeBody, have their own terms.
-    COCO-WholeBody annotations are marked research / non-commercial by their authors.
-    https://github.com/jin-s13/COCO-WholeBody
-
-  - ONNX Runtime / ONNX Runtime DirectML
-    MIT License
-    https://github.com/microsoft/onnxruntime
-
-  - MediaPipe Pose Landmarker Heavy and Hand Landmarker
-    Apache License 2.0
-    https://github.com/google-ai-edge/mediapipe
+  Download Models installs three OpenCV Zoo model files into the selected
+  installation. The installer pins the upstream revision and verifies the
+  published file digests. No model bytes, private captures or Python
+  environments are intended for inclusion in the application archive.
+  Scripts: Tools/FullBodySidecar; player: StreamingAssets/FullBodySidecar.
+  Models and conversion references: OpenCV Zoo and Google MediaPipe.
+  Apache License 2.0, as specified in each model directory; a copy is in
+  FullBodySidecar/MODEL-LICENSE.txt and is copied beside the installation.
+  https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/person_detection_mediapipe
+  https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/pose_estimation_mediapipe
+  https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/handpose_estimation_mediapipe
+  Optional local Python installation: OpenCV (Apache-2.0; wheel distribution
+  includes its own notices), NumPy (BSD-3-Clause), pygrabber (MIT, Windows).
+  The separate face/hand tracker above is unchanged.
 
 Unity Capture (StreamingAssets/UnityCapture/, Plugins/UnityCapturePlugin.dll)
   Fetched by Tools/UnityCapture/fetch.ps1. Virtual camera driver and sender.

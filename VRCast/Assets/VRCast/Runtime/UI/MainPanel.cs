@@ -432,7 +432,7 @@ namespace VRCast.UI
                         body.Suspended = others;
                     }
 
-                    MediaPipeFbtRetargeter experimental = instance.GetComponent<MediaPipeFbtRetargeter>();
+                    CanonicalAvatarDriver experimental = instance.GetComponent<CanonicalAvatarDriver>();
                     if (experimental != null)
                     {
                         experimental.Suspended = suspend;

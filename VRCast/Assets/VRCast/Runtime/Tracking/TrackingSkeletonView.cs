@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using VRCast.Core;
 
@@ -77,7 +78,8 @@ namespace VRCast.Tracking
 
         // アバターを外す前のカメラの描画対象（戻す用）と、外しているかどうか
         private int _savedCullingMask;
-        private bool _showing;
+        private bool _showing, _hideScene;
+        private Transform[] _avatarBones;
 
         // 描画中のフレームの基準（腰の位置・アバターの向き・鏡像・カメラの位置と向き）
         private Vector3 _origin;
@@ -126,6 +128,9 @@ namespace VRCast.Tracking
 
             // Humanoid なら腰と頭のボーンを使う
             bool human = animator != null && animator.isHuman;
+            _avatarBones = human ? new Transform[(int)HumanBodyBones.LastBone] : null;
+            if (human) for (int i = 0; i < _avatarBones.Length; ++i)
+                if (!HumanoidRetarget.IsExcluded(i)) _avatarBones[i] = animator.GetBoneTransform((HumanBodyBones)i);
             _hips = human ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
             Transform head = human ? animator.GetBoneTransform(HumanBodyBones.Head) : null;
 
@@ -160,31 +165,21 @@ namespace VRCast.Tracking
             }
 
             // 表示の切り替わり時だけカメラの描画対象を差し替える（表示中は何も映さず線だけ描く）
-            bool rawFbt = _settings.experimentalFbtEnabled && _settings.experimentalFbtOscEnabled;
-            bool show = rawFbt || (Visible && _settings.trackingEnabled);
-            if (show == _showing)
-            {
-                return;
-            }
-
-            if (show)
-            {
-                _savedCullingMask = _camera.cullingMask;
-                _camera.cullingMask = 0;
-            }
-            else
-            {
-                _camera.cullingMask = _savedCullingMask;
-            }
-
-            _showing = show;
+            bool fbt = _settings.experimentalFbtEnabled;
+            bool rawFbt = fbt && (_settings.experimentalFbtOscEnabled || _settings.fbtHumanView || _avatarRoot == null);
+            bool hide = rawFbt || (!fbt && Visible && _settings.trackingEnabled);
+            _showing = hide || (fbt && _settings.fbtAvatarBones && _avatarBones != null);
+            if (_hideScene == hide) return;
+            if (hide) { _savedCullingMask = _camera.cullingMask; _camera.cullingMask = 0; }
+            else _camera.cullingMask = _savedCullingMask;
+            _hideScene = hide;
         }
 
         private void OnDestroy()
         {
             // 購読解除・描画対象の復元・マテリアル破棄
             UnityEngine.Camera.onPostRender -= OnCameraPostRender;
-            if (_showing && _camera != null)
+            if (_hideScene && _camera != null)
             {
                 _camera.cullingMask = _savedCullingMask;
             }
@@ -206,6 +201,8 @@ namespace VRCast.Tracking
             PrepareFrame(renderingCamera);
 
             // カメラの行列で、ワールド座標の四角形として線を描く
+            _material.SetInt("_ZTest", (int)(_hideScene ? UnityEngine.Rendering.CompareFunction.LessEqual
+                : UnityEngine.Rendering.CompareFunction.Always));
             _material.SetPass(0);
             GL.PushMatrix();
             GL.LoadProjectionMatrix(renderingCamera.projectionMatrix);
@@ -240,10 +237,19 @@ namespace VRCast.Tracking
 
         private void DrawFrame()
         {
-            if (_settings.experimentalFbtEnabled && _settings.experimentalFbtOscEnabled
-                && _fbt != null && _fbt.TryGetFrame(out FbtFrame fbtFrame))
+            if (_settings.experimentalFbtEnabled)
             {
-                DrawFbtFrame(fbtFrame);
+                if (!_hideScene && _avatarBones != null)
+                {
+                    for (int i = 0; i < _avatarBones.Length; i++)
+                    {
+                        Transform b = _avatarBones[i]; if (b == null) continue;
+                        int p = HumanoidRetarget.Parent[i];
+                        while (p >= 0 && _avatarBones[p] == null) p = HumanoidRetarget.Parent[p];
+                        if (p >= 0) Line(_avatarBones[p].position, b.position, Scaled(ArmWidth), LeftColor);
+                    }
+                }
+                else if (_fbt != null && _fbt.TryGetFrame(out FbtFrame f)) DrawFbtFrame(f);
                 return;
             }
 
@@ -283,87 +289,33 @@ namespace VRCast.Tracking
 
         private void DrawFbtFrame(FbtFrame frame)
         {
-            if (frame?.Joints == null)
+            // Absolute actor metres, independent of avatar proportions, root and mirror mode.
+            float y = frame.FloorY;
+            Vector3 origin = Vector3.up * y;
+            for (int i = -2; i <= 2; ++i)
             {
-                return;
+                float v = i * .5f;
+                Line(new Vector3(v,y,-1),new Vector3(v,y,1),.003f, LowVisibilityColor);
+                Line(new Vector3(-1,y,v),new Vector3(1,y,v),.003f, LowVisibilityColor);
             }
-
-            bool hasHips = TryFbtJoint(frame, "hips", out FbtJoint hips) && hips.Tracked;
-            Vector3 hipsPosition = hasHips ? hips.Position : Vector3.zero;
-            DrawFbtLink(frame, hipsPosition, hasHips, "hips", "spine", CenterColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "spine", "chest", CenterColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "chest", "upper_chest", CenterColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "upper_chest", "neck", CenterColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "neck", "head", CenterColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "upper_chest", "left_shoulder", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "upper_chest", "right_shoulder", RightColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "left_shoulder", "left_upper_arm", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "left_upper_arm", "left_lower_arm", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "left_lower_arm", "left_hand", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "right_shoulder", "right_upper_arm", RightColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "right_upper_arm", "right_lower_arm", RightColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "right_lower_arm", "right_hand", RightColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "hips", "left_upper_leg", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "left_upper_leg", "left_lower_leg", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "left_lower_leg", "left_foot", LeftColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "hips", "right_upper_leg", RightColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "right_upper_leg", "right_lower_leg", RightColor);
-            DrawFbtLink(frame, hipsPosition, hasHips, "right_lower_leg", "right_foot", RightColor);
-
-            DrawFbtFingers(frame, hipsPosition, hasHips, "left", LeftColor);
-            DrawFbtFingers(frame, hipsPosition, hasHips, "right", RightColor);
-        }
-
-        private void DrawFbtFingers(FbtFrame frame, Vector3 hips, bool hasHips, string side, Color color)
-        {
-            string[] fingers = { "thumb", "index", "middle", "ring", "little" };
-            foreach (string finger in fingers)
+            Line(origin,origin + Vector3.right*.25f,.009f,Color.red);
+            Line(origin,origin + Vector3.up*.25f,.009f,Color.green);
+            Line(origin,origin + Vector3.forward*.25f,.009f,Color.blue);
+            if (!frame.SkeletonOk) return;
+            for (int i = 0; i < CanonicalAvatarRig.Roles.Length; i++)
             {
-                string prefix = side + "_" + finger;
-                DrawFbtLink(frame, hips, hasHips, side + "_hand", prefix + "_proximal", color, HandWidth);
-                DrawFbtLink(frame, hips, hasHips, prefix + "_proximal", prefix + "_intermediate", color, HandWidth);
-                DrawFbtLink(frame, hips, hasHips, prefix + "_intermediate", prefix + "_distal", color, HandWidth);
-                DrawFbtLink(frame, hips, hasHips, prefix + "_distal", prefix + "_tip", color, HandWidth);
+                string role = CanonicalAvatarRig.Roles[i];
+                if (!frame.TryJoint(role, out var joint)) continue;
+                int p = HumanoidRetarget.Parent[i];
+                var parent = default(FbtJoint);
+                while (p >= 0 && !frame.TryJoint(CanonicalAvatarRig.Roles[p], out parent)) p = HumanoidRetarget.Parent[p];
+                bool contact = role == "left_foot" && frame.LeftFootContact || role == "right_foot" && frame.RightFootContact;
+                Color color = contact ? Color.green : joint.Inferred ? LowVisibilityColor :
+                    role.StartsWith("left_",StringComparison.Ordinal) ? LeftColor :
+                    role.StartsWith("right_",StringComparison.Ordinal) ? RightColor : CenterColor;
+                if (p >= 0) Line(parent.Position,joint.Position,ArmWidth,color);
+                Joint(joint.Position,color);
             }
-        }
-
-        private void DrawFbtLink(
-            FbtFrame frame, Vector3 hips, bool hasHips, string fromRole, string toRole, Color color, float width = ArmWidth)
-        {
-            if (!hasHips || !TryFbtJoint(frame, fromRole, out FbtJoint from) || !from.Tracked
-                || !TryFbtJoint(frame, toRole, out FbtJoint to) || !to.Tracked)
-            {
-                return;
-            }
-
-            Vector3 start = FbtToWorld(from.Position, hips);
-            Vector3 end = FbtToWorld(to.Position, hips);
-            Line(start, end, Scaled(width), color);
-            Joint(start, color);
-            Joint(end, color);
-        }
-
-        private Vector3 FbtToWorld(Vector3 position, Vector3 hips)
-        {
-            return _origin + _rotation * ((position - hips) * _scale);
-        }
-
-        private static bool TryFbtJoint(FbtFrame frame, string role, out FbtJoint joint)
-        {
-            if (frame?.Joints != null)
-            {
-                foreach (FbtJoint candidate in frame.Joints)
-                {
-                    if (candidate.Role == role)
-                    {
-                        joint = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            joint = default;
-            return false;
         }
 
         private void DrawTorso(BodyTrackingFrame body, Vector3 neck)

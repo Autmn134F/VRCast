@@ -85,7 +85,7 @@ namespace VRCast.Tracking
             }
 
             // OFF の間は触らない（ON から切り替えた直後だけ読込時の姿勢へ戻す）
-            if (!_settings.trackingPlantFeet)
+            if (!_settings.trackingPlantFeet || _settings.experimentalFbtEnabled)
             {
                 if (_applied)
                 {

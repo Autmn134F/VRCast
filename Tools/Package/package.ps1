@@ -45,6 +45,7 @@ Write-Host "Packaging $name from $BuildPath -> $dist"
 
 # 同梱物が欠けていれば警告（無くても続行。その機能が使えないだけ）
 $streaming = Join-Path $BuildPath "VRCast_Data\StreamingAssets"
+& (Join-Path $PSScriptRoot "check-full-body.ps1") -BuildPath $BuildPath
 $optional = [ordered]@{
     "MediaPipeTracker\vrcast_tracker.exe" = "MediaPipe tracker (run Tools\MediaPipeTracker\build.bat, then rebuild in Unity)"
     "UnityCapture\UnityCaptureFilter64.dll" = "Virtual camera driver (run Tools\UnityCapture\fetch.ps1, then rebuild in Unity)"

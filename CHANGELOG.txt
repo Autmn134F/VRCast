@@ -7,18 +7,14 @@ Newest first. Each version is written in Japanese, then English.
 ■ 未リリース / Unreleased
 
 [日本語]
-- 実験的全身トラッキングで本人の骨長・過去の動き・左右の接地を推定し、腕の反転や足滑りを抑えるようにした。.anim 生成では短い見切れを前後から補い、同じ姿勢記録をアバターに再生して比べられるようにした
-- 全身トラッキングで膝が逆に折れたり、片脚が隠れると反対の脚まで崩れたりする問題を修正。腕と脚のミラー設定をアバターと動画から作る .anim の両方に反映
+- 実験的な全身トラッキングを刷新。人を再検出して、画像上の関節・弱い奥行き・足の接地から固定長の人体骨格を求めます。カメラの生の観測、推定結果、アバターを別々に確認できます。新しい 3 つのモデルは「モデルを取得」から導入してください。
+- 生配信・動画の .anim・OSC が同じ人体姿勢を使用。動画変換に限り前後フレームから短い欠損を補います。
 - 書き出しツール: 書き出し中のシェーダーコンパイルを短くし、書き出したファイルも小さくした（詳しくは書き出しツールの更新履歴。アプリで使う見た目はそのまま）
-- 実験的な全身トラッキングを実装した
-- 実験的な.anim生成を実装した
 
 [English]
-- Experimental full-body tracking now estimates actor proportions, motion and individual foot contacts to reduce arm flips and foot slide. Video export fills brief occlusions using surrounding frames; pose recordings can be replayed on the same avatar for comparison.
-- Fixed backward knee bends and one hidden leg disrupting the other in full-body tracking. The avatar and exported .anim clips now both follow the body mirror setting for arms and legs.
+- Rebuilt experimental full-body tracking around a person detector, image observations and one fixed-length human skeleton. Inspect raw landmarks, the recovered skeleton and the avatar separately. Use Download Models to install the three new weights.
+- The live avatar, animation export and OSC now share one pose contract. Video export can bridge short gaps using observations on both sides.
 - Converter: shader compiling during export is shorter, and exported files are smaller (see the converter changelog; the look in the app stays the same)
-- Implemented experimental full-body tracking
-- Implemented experimental .anim generation
 
 ■ 4.6.5 (2026-12-12)
 

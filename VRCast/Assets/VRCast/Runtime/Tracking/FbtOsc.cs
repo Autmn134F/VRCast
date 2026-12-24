@@ -2,7 +2,6 @@ using System;
 using System.Net.Sockets;
 using System.Text;
 using UnityEngine;
-using VRCast.Core;
 
 namespace VRCast.Tracking
 {
@@ -12,7 +11,7 @@ namespace VRCast.Tracking
     /// </summary>
     public sealed class FbtOscSender : IDisposable
     {
-        // 公式のスロット。1 腰、2 胸、3 左足、4 右足、5 左膝、6 右膝、7 左肘、8 右肘。
+        // VRCast が一貫して割り当てる識別子（VRChat が位置から部位を割り当てる）。1 腰、2 胸、3 左足、4 右足、5 左膝、6 右膝、7 左肘、8 右肘。
         public static readonly (int Slot, string Role)[] Slots =
         {
             (1, "hips"),
@@ -46,50 +45,38 @@ namespace VRCast.Tracking
         }
 
         /// <summary>
-        /// アバターを使わず、受信した生の骨格から 8 点を送る。
+        /// アバターを使わず、受信した推定済みの人体骨格から 8 点を送る。
         /// </summary>
-        public void SendBody(FbtFrame frame, AppSettings settings)
+        internal void SendBody(FbtFrame frame, HumanOrigin origin, bool mirror)
         {
-            if (_client == null || frame?.Joints == null || settings == null)
-            {
-                return;
-            }
-
-            if (!TryGet(frame, "hips", out FbtJoint hips) || !hips.Tracked)
-            {
-                return;
-            }
-
-            float scale = settings.experimentalFbtCalibrated
-                ? Mathf.Max(0.25f, settings.experimentalFbtScale)
-                : 1f;
-            Quaternion yaw = Quaternion.Euler(0f, -settings.experimentalFbtYaw, 0f);
-            Vector3 hipAnchor = Vector3.up * (settings.experimentalFbtUserHeight * 0.55f);
+            if (_client == null || frame == null || !frame.SkeletonOk) return;
             foreach ((int slot, string role) in Slots)
             {
-                if (!TryGet(frame, role, out FbtJoint joint) || !joint.Tracked)
-                {
-                    continue;
-                }
-
-                Vector3 position = hipAnchor + yaw * (joint.Position - hips.Position) * scale;
-                Quaternion rotation = yaw * joint.Rotation;
+                var source = mirror ? MirrorRole(role) : role;
+                if (!frame.TryJoint(source,out FbtJoint joint)) continue;
+                // Do not publish unsupported limbs as measured trackers during partial capture.
+                if (joint.Inferred && role != "hips" && role != "chest") continue;
+                Vector3 position = Vector3.up * (frame.PersonHeight * CanonicalAvatarRig.HipFraction)
+                    + origin.Offset(joint.Position,mirror);
+                Quaternion rotation = origin.Orientation(joint.Rotation,mirror);
                 Send($"/tracking/trackers/{slot}/position", position);
                 Send($"/tracking/trackers/{slot}/rotation", rotation.eulerAngles);
             }
         }
+        private static string MirrorRole(string role) => role.StartsWith("left_",StringComparison.Ordinal)
+            ? "right_" + role.Substring(5) : role.StartsWith("right_",StringComparison.Ordinal) ? "left_" + role.Substring(6) : role;
 
         /// <summary>
         /// 頭の回転を 1 回だけ送り、VRChat のヨー合わせに使う。9 個目のトラッカーにはしない。
         /// </summary>
-        public void SendHeadAlignment(FbtFrame frame)
+        internal void SendHeadAlignment(FbtFrame frame, HumanOrigin origin, bool mirror)
         {
-            if (_client == null || !TryGet(frame, "head", out FbtJoint head) || !head.Tracked)
+            if (_client == null || frame == null || !frame.SkeletonOk || !frame.TryJoint("head", out FbtJoint head))
             {
                 return;
             }
 
-            Send("/tracking/trackers/head/rotation", head.Rotation.eulerAngles);
+            Send("/tracking/trackers/head/rotation", origin.Orientation(head.Rotation,mirror).eulerAngles);
         }
 
         /// <summary>
@@ -121,24 +108,6 @@ namespace VRCast.Tracking
         {
             byte[] packet = Message(address, value);
             _client.Send(packet, packet.Length, _host, _port);
-        }
-
-        private static bool TryGet(FbtFrame frame, string role, out FbtJoint joint)
-        {
-            if (frame?.Joints != null)
-            {
-                foreach (FbtJoint candidate in frame.Joints)
-                {
-                    if (candidate.Role == role)
-                    {
-                        joint = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            joint = default;
-            return false;
         }
 
         private static byte[] Pad(byte[] source)

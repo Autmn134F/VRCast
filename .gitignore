@@ -23,6 +23,8 @@
 /VRCast/Assets/StreamingAssets/OpenSeeFace.meta
 /VRCast/Assets/StreamingAssets/MediaPipeTracker/
 /VRCast/Assets/StreamingAssets/MediaPipeTracker.meta
+/VRCast/Assets/StreamingAssets/FullBodySidecar/
+/VRCast/Assets/StreamingAssets/FullBodySidecar.meta
 
 # Virtual camera (UnityCapture; fetched by Tools/UnityCapture/fetch.ps1, shipped in builds)
 /VRCast/Assets/StreamingAssets/UnityCapture/
